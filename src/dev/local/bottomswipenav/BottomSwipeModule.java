@@ -320,9 +320,7 @@ public final class BottomSwipeModule extends XposedModule {
         hook(layoutParams).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             WindowManager.LayoutParams result = (WindowManager.LayoutParams) chain.proceed();
             View bar = (View) currentBar.invoke(chain.getThisObject());
-            int rotation = (int) chain.getArg(0);
-            if (result == null || bar == null || !isCustomMode(bar) || rotation % 2 != 0
-                    || (result.gravity & Gravity.VERTICAL_GRAVITY_MASK) != Gravity.BOTTOM) return result;
+            if (result == null || bar == null || !isCustomMode(bar)) return result;
             Object[] providers = (Object[]) providedInsets.get(result);
             if (providers == null) return result;
             int height = Math.round(NAVIGATION_HEIGHT_DP * bar.getResources().getDisplayMetrics().density);
@@ -330,6 +328,9 @@ public final class BottomSwipeModule extends XposedModule {
                 if ((int) providerKind.invoke(provider) == WindowInsets.Type.navigationBars()) {
                     setInsetsSize.invoke(provider, Insets.of(0, 0, 0, height));
                     setInsetsFlags.invoke(provider, suppressScrim, suppressScrim);
+                    // ColorOS places standard buttons along the left or right edge in landscape.
+                    result.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                    result.width = WindowManager.LayoutParams.MATCH_PARENT;
                     result.height = height;
                     result.flags &= ~FLAG_SLIPPERY;
                     return result;
@@ -400,10 +401,11 @@ public final class BottomSwipeModule extends XposedModule {
     }
 
     private boolean isCustomMode(View view) {
+        Display display = view.getDisplay();
+        if (display != null && display.getDisplayId() != Display.DEFAULT_DISPLAY) return false;
         var resources = view.getResources();
         int mode = resources.getIdentifier("config_navBarInteractionMode", "integer", "android");
-        return mode != 0 && resources.getInteger(mode) == 0
-                && resources.getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT;
+        return mode != 0 && resources.getInteger(mode) == 0;
     }
 
     private void restore(View frame, Drag drag) {

@@ -6,6 +6,8 @@ Three horizontal navigation marks for the OnePlus 16. In the default order, swip
 | --- | --- |
 | ![Bottom Swipe settings with three navigation marks and appearance sliders](docs/screenshots/appearance.png) | ![Colour controls, haptic feedback switch, and vibration intensity slider](docs/screenshots/feedback.png) |
 
+![Three horizontal navigation marks at the bottom of the OnePlus 16 in landscape](docs/screenshots/landscape.png)
+
 ## Compatibility
 
 Tested on **OnePlus 16 (PYB110)**, **ColorOS 17 / Android 17**, build **A.44** (`PYB110_11.A.44_0440_202610302310`), with LSPosed 2.2.1 (libxposed API 102). The public APK can be installed on Android 11 and newer. The navigation hooks activate only on Android 17 when the expected ColorOS System UI interfaces are available.
@@ -27,9 +29,11 @@ The public release uses the application ID `io.github.wiredroid.bottomswipenav`.
 - **Colour** — presets, automatic system colour, or a custom hex value. Examples are `#ABC`, `#AABBCC`, and `#AABBCC80`. The final two digits of an eight-digit `#` value set opacity.
 - **Swipe feedback** — turn the pulse on or off and adjust its intensity. The pulse fires at the swipe threshold. Navigation completes on release.
 
+The app saves your choices on the device and applies them to System UI when LSPosed connects. Updates to the same app keep existing preferences.
+
 ## System navigation and recovery
 
-**Buttons** activates the custom bar. **Gestures** hands navigation back to ColorOS immediately. The custom layout is designed for the main display in portrait. If the stock ColorOS handle is hidden, check the ColorOS gesture guide setting and any separate System UI module that customises its opacity or visibility.
+**Buttons** activates the three marks along the bottom of the main display in portrait and both landscape orientations. **Gestures** hands navigation back to ColorOS immediately. If the stock ColorOS handle is hidden, check the ColorOS gesture guide setting and any separate System UI module that customises its opacity or visibility.
 
 Buttons mode reports the full 26 dp navigation inset to apps. Apps that draw edge-to-edge without respecting Android’s navigation insets can still place their content behind system controls.
 

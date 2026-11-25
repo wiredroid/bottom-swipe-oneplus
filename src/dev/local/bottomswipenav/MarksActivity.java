@@ -32,7 +32,9 @@ import java.util.Locale;
 
 public final class MarksActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private NavigationApp app;
     private SharedPreferences prefs;
+    private int importRevision;
     private LinearLayout page;
     private TextView status;
     private Preview preview;
@@ -44,14 +46,12 @@ public final class MarksActivity extends Activity {
     private SeekBar opacity, length, thickness, gap;
     private final Runnable connect = new Runnable() {
         @Override public void run() {
-            SharedPreferences next = ((NavigationApp) getApplication()).marks;
-            if (prefs != next || status.length() == 0) {
-                prefs = next;
-                if (next != null) load();
-                setControlsEnabled(next != null);
+            if (importRevision != app.importRevision()) {
+                importRevision = app.importRevision();
+                load();
             }
             int mode = getResources().getIdentifier("config_navBarInteractionMode", "integer", "android");
-            String hint = next == null ? "Connecting to LSPosed…"
+            String hint = !app.isConnected() ? "Settings save here. Enable Bottom Swipe in LSPosed to apply them."
                     : mode != 0 && getResources().getInteger(mode) != 0
                       ? "ColorOS Gestures is active. Select Buttons to use these marks."
                       : "Swipe up on a mark to navigate.";
@@ -62,6 +62,9 @@ public final class MarksActivity extends Activity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        app = (NavigationApp) getApplication();
+        prefs = app.marks();
+        importRevision = app.importRevision();
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(0xff0c111b);
@@ -112,7 +115,7 @@ public final class MarksActivity extends Activity {
         backOnLeft.setTextColor(0xffe8eaf0);
         backOnLeft.setPadding(0, dp(5), 0, dp(8));
         backOnLeft.setOnCheckedChangeListener((button, checked) -> {
-            if (prefs != null && !loading) prefs.edit().putBoolean("backOnLeft", checked).apply();
+            if (!loading) prefs.edit().putBoolean("backOnLeft", checked).apply();
             preview.invalidate();
         });
         actions.addView(backOnLeft);
@@ -177,8 +180,8 @@ public final class MarksActivity extends Activity {
         haptics.setTextColor(0xffe8eaf0);
         haptics.setPadding(0, dp(10), 0, dp(10));
         haptics.setOnCheckedChangeListener((button, checked) -> {
-            if (prefs != null && !loading) prefs.edit().putBoolean("haptics", checked).apply();
-            if (intensity != null) intensity.setEnabled(prefs != null && checked);
+            if (!loading) prefs.edit().putBoolean("haptics", checked).apply();
+            if (intensity != null) intensity.setEnabled(checked);
         });
         feedback.addView(haptics);
         intensity = slider(feedback, "Vibration intensity", "intensity", 15, 100, "%");
@@ -229,19 +232,18 @@ public final class MarksActivity extends Activity {
                 String shown = key.equals("thickness") ? Float.toString(value / 10f) : Integer.toString(value);
                 amount.setText(shown + suffix);
                 preview.invalidate();
-                if (fromUser && !tracking && prefs != null) prefs.edit().putInt(key, value).apply();
+                if (fromUser && !tracking) prefs.edit().putInt(key, value).apply();
             }
             @Override public void onStartTrackingTouch(SeekBar source) { tracking = true; }
             @Override public void onStopTrackingTouch(SeekBar source) {
                 tracking = false;
-                if (prefs != null) prefs.edit().putInt(key, source.getProgress()).apply();
+                prefs.edit().putInt(key, source.getProgress()).apply();
             }
         });
         return bar;
     }
 
     private void applyColor() {
-        if (prefs == null) return;
         String value = color.getText().toString().replaceAll("[\\p{Z}\\s]+", "").toUpperCase(Locale.ROOT);
         boolean androidHex = value.startsWith("0X");
         if (androidHex) value = value.substring(2);
@@ -272,7 +274,7 @@ public final class MarksActivity extends Activity {
     }
 
     private void saveColor(String value) {
-        if (prefs != null) prefs.edit().putString("color", value).apply();
+        prefs.edit().putString("color", value).apply();
         preview.invalidate();
     }
 
@@ -286,18 +288,12 @@ public final class MarksActivity extends Activity {
             gap.setProgress(style.gap());
             color.setText(style.color());
             haptics.setChecked(style.haptics());
+            intensity.setEnabled(style.haptics());
             intensity.setProgress(style.intensity());
             backOnLeft.setChecked(style.backOnLeft());
         } finally {
             loading = false;
         }
-    }
-
-    private void setControlsEnabled(boolean enabled) {
-        for (SeekBar slider : new SeekBar[]{opacity, length, thickness, gap}) slider.setEnabled(enabled);
-        haptics.setEnabled(enabled);
-        intensity.setEnabled(enabled && haptics.isChecked());
-        backOnLeft.setEnabled(enabled);
     }
 
     private TextView label(String text, int size) {
@@ -351,7 +347,7 @@ public final class MarksActivity extends Activity {
             float step = style.step(getWidth(), density);
             String[] actions = style.backOnLeft() ? new String[]{"Back", "Home", "Recents"}
                     : new String[]{"Recents", "Home", "Back"};
-            float labelStep = Math.max(step, getWidth() / 3.8f);
+            float labelStep = Math.max(step, 42 * density);
             paint.setShader(new LinearGradient(0, getHeight() * .1f, getWidth(), getHeight() * .65f,
                     0x50689dff, 0x03689dff, Shader.TileMode.CLAMP));
             paint.setStrokeWidth(dp(1));
