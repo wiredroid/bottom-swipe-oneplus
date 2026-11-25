@@ -1,0 +1,450 @@
+package dev.local.bottomswipenav;
+
+import android.content.SharedPreferences;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Insets;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.VibrationAttributes;
+import android.os.VibrationEffect;
+import android.os.VibratorManager;
+import android.util.Log;
+import android.view.Display;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.WindowInsets;
+import android.view.WindowMetrics;
+import android.view.accessibility.AccessibilityManager;
+import android.widget.ImageView;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.ref.WeakReference;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
+
+import io.github.libxposed.api.XposedModule;
+
+public final class BottomSwipeModule extends XposedModule {
+    private static final String TAG = "OnePlusBottomSwipe";
+    private static final String PACKAGE = "com.android.systemui";
+    private static final String BUTTON_CLASS =
+            "com.android.systemui.navigationbar.views.buttons.KeyButtonView";
+    private static final String NAVIGATION_BAR_VIEW =
+            "com.android.systemui.navigationbar.views.NavigationBarView";
+    private static final int FLAG_SLIPPERY = 0x20000000;
+    private static final int NAVIGATION_HEIGHT_DP = 26;
+    private static final String[] BUTTON_IDS = {"recent_apps", "home", "back"};
+
+    private final Map<View, Drag> drags = new WeakHashMap<>(3);
+    private final Map<Object, WeakReference<View>> backMarks = new WeakHashMap<>();
+    private final Set<MarkLayer> layers = Collections.newSetFromMap(new WeakHashMap<>());
+    private volatile MarkStyle style;
+    private SharedPreferences.OnSharedPreferenceChangeListener styleListener;
+
+    @Override
+    public void onModuleLoaded(ModuleLoadedParam param) {
+        log(Log.INFO, TAG, "Module loaded in " + param.getProcessName());
+    }
+
+    @Override
+    public void onPackageReady(PackageReadyParam param) {
+        if (!PACKAGE.equals(param.getPackageName()) || Build.VERSION.SDK_INT != 37) {
+            return;
+        }
+
+        try {
+            ClassLoader loader = param.getClassLoader();
+            Class.forName("com.oplusos.systemui.navigationbar.OplusNavigationBarView", false, loader);
+            Class<?> keyButton = Class.forName(BUTTON_CLASS, false, loader);
+            Method touch = keyButton.getDeclaredMethod("onTouchEvent", MotionEvent.class);
+            var original = getInvoker(touch).setType(Invoker.Type.ORIGIN);
+            Class<?> navigationBar = Class.forName(NAVIGATION_BAR_VIEW, false, loader);
+            Class<?> navigationFrame = Class.forName(
+                    "com.android.systemui.navigationbar.views.NavigationBarFrame", false, loader);
+            Method currentView = navigationBar.getDeclaredMethod("getCurrentView");
+            Method dispatch = navigationFrame.getDeclaredMethod("dispatchTouchEvent", MotionEvent.class);
+            configureNavigationWindow(loader, navigationBar);
+            keepBackMarkHorizontal(loader, navigationBar);
+            hook(dispatch).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                View frame = (View) chain.getThisObject();
+                MotionEvent event = (MotionEvent) chain.getArg(0);
+                Drag drag = drags.get(frame);
+
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    if (drag != null) {
+                        restore(frame, drag);
+                    }
+                    if (!supportsSwipe(frame, event)) {
+                        return chain.proceed();
+                    }
+                    View button = resolveButton(frame, event.getX(), currentView);
+                    if (button == null || !keyButton.isInstance(button)) {
+                        return chain.proceed();
+                    }
+                    drags.put(frame, new Drag(button, event));
+                    return true;
+                }
+
+                if (drag == null) {
+                    return chain.proceed();
+                }
+                if (!isCustomMode(frame)) {
+                    restore(frame, drag);
+                    return chain.proceed();
+                }
+
+                float dy = drag.y - event.getRawY();
+                float dx = Math.abs(drag.x - event.getRawX());
+                View button = drag.button;
+                float density = frame.getResources().getDisplayMetrics().density;
+                boolean up = dy >= 18 * density && dy > dx * 1.25f;
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_MOVE:
+                        float lift = !drag.canceled && dy > dx ? Math.min(dy * 0.35f, 8 * density) : 0;
+                        button.setTranslationY(drag.translation - lift);
+                        redrawMarks();
+                        if (!drag.canceled && up && !drag.crossedThreshold) {
+                            drag.crossedThreshold = true;
+                            MarkStyle current = style;
+                            if (current != null && current.haptics()) pulse(frame, current.intensity());
+                        }
+                        break;
+                    case MotionEvent.ACTION_UP:
+                        restore(frame, drag);
+                        boolean tap = drag.farthest < 8 * density && Math.abs(dy) < 8 * density && dx < 8 * density
+                                && event.getEventTime() - event.getDownTime() < 400;
+                        if (!drag.canceled && (up || tap)) {
+                            dispatchNativeTap(original, button, event);
+                        }
+                        break;
+                    case MotionEvent.ACTION_CANCEL:
+                        restore(frame, drag);
+                        break;
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                        drag.canceled = true;
+                        button.setTranslationY(drag.translation);
+                        redrawMarks();
+                        break;
+                    default:
+                        break;
+                }
+                drag.farthest = Math.max(drag.farthest, Math.max(Math.abs(dy), dx));
+                return true;
+            });
+            installAppearance(loader, navigationBar, currentView);
+            log(Log.INFO, TAG, "Bottom swipe targets ready");
+        } catch (ReflectiveOperationException | RuntimeException exception) {
+            log(Log.ERROR, TAG, "Unable to attach bottom swipe targets", exception);
+        }
+    }
+
+    private void pulse(View frame, int percent) {
+        var manager = frame.getContext().getSystemService(VibratorManager.class);
+        if (manager == null) return;
+        var vibrator = manager.getDefaultVibrator();
+        if (!vibrator.hasVibrator()) return;
+        VibrationAttributes.Builder attributes = new VibrationAttributes.Builder()
+                .setUsage(VibrationAttributes.USAGE_TOUCH);
+        try {
+            // Honor the module's explicit opt-in independently of the global touch feedback setting.
+            VibrationAttributes.Builder.class.getMethod("setFlags", int.class).invoke(attributes, 2);
+        } catch (ReflectiveOperationException ignored) {}
+
+        try {
+            vibrator.vibrate(colorOsPulse(percent), attributes.build());
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            try {
+                int amplitude = vibrator.hasAmplitudeControl() ? Math.round(percent * 255f / 100)
+                        : VibrationEffect.DEFAULT_AMPLITUDE;
+                vibrator.vibrate(VibrationEffect.createOneShot(12 + percent / 3, amplitude), attributes.build());
+            } catch (RuntimeException ignored) {
+                frame.performHapticFeedback(HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE,
+                        HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING | HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+            }
+        }
+    }
+
+    private VibrationEffect colorOsPulse(int percent) throws ReflectiveOperationException {
+        // ColorOS remaps Android one-shots to a fixed touch strength. Its own segment preserves the slider value.
+        Class<?> segment = Class.forName("android.os.vibrator.OplusPrebakedSegment");
+        var pulse = segment.getDeclaredConstructor(int.class, int.class, long.class, int.class, boolean.class, int.class);
+        Object tick = pulse.newInstance(1, 2, 45L, percent * 24, true, VibrationAttributes.USAGE_TOUCH);
+        Class<?> composed = Class.forName("android.os.VibrationEffect$Composed");
+        return (VibrationEffect) composed.getDeclaredConstructor(List.class, int.class).newInstance(List.of(tick), -1);
+    }
+
+    private void installAppearance(ClassLoader loader, Class<?> navigationBar, Method currentView)
+            throws ReflectiveOperationException {
+        Class<?> keyDrawable = Class.forName(
+                "com.android.systemui.navigationbar.views.buttons.KeyButtonDrawable", false, loader);
+        Method intensity = keyDrawable.getDeclaredMethod("getDarkIntensity");
+        intensity.setAccessible(true);
+        currentView.setAccessible(true);
+        Method layout = navigationBar.getDeclaredMethod("onLayout", boolean.class, int.class, int.class, int.class, int.class);
+        Method setIntensity = keyDrawable.getDeclaredMethod("setDarkIntensity", float.class);
+
+        SharedPreferences prefs = getRemotePreferences(MarkStyle.GROUP);
+        Handler main = new Handler(Looper.getMainLooper());
+        styleListener = (preferences, key) -> main.post(() -> {
+            style = MarkStyle.read(preferences);
+            redrawMarks();
+        });
+        prefs.registerOnSharedPreferenceChangeListener(styleListener);
+        style = MarkStyle.read(prefs);
+
+        var byBar = new WeakHashMap<View, WeakReference<MarkLayer>>();
+        hook(layout).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            Object result = chain.proceed();
+            View bar = (View) chain.getThisObject();
+            var reference = byBar.get(bar);
+            MarkLayer layer = reference == null ? null : reference.get();
+            View container = (View) currentView.invoke(bar);
+            if (container == null || !isCustomMode(bar) || bar.getWidth() <= bar.getHeight() * 2) {
+                if (layer != null) layer.update(null);
+                return result;
+            }
+            if (layer == null) {
+                layer = new MarkLayer(bar, keyDrawable, intensity);
+                bar.getOverlay().add(layer);
+                byBar.put(bar, new WeakReference<>(layer));
+                layers.add(layer);
+            }
+            layer.update(container);
+            return result;
+        });
+        hook(setIntensity).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            Object result = chain.proceed();
+            redrawMarks();
+            return result;
+        });
+        log(Log.INFO, TAG, "Appearance controls connected");
+    }
+
+    private void redrawMarks() {
+        for (MarkLayer layer : layers) layer.invalidateSelf();
+    }
+
+    private final class MarkLayer extends Drawable {
+        private final View bar;
+        private final Class<?> keyDrawable;
+        private final Method intensity;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final ImageView[] buttons = new ImageView[BUTTON_IDS.length];
+        private final int[] origin = new int[2];
+        private final int[] location = new int[2];
+        private Drawable stockBackground;
+        private boolean transparent;
+
+        MarkLayer(View bar, Class<?> keyDrawable, Method intensity) {
+            this.bar = bar;
+            this.keyDrawable = keyDrawable;
+            this.intensity = intensity;
+        }
+
+        void update(View container) {
+            if (container != null && (!transparent || bar.getBackground() != null)) {
+                stockBackground = bar.getBackground();
+                bar.setBackground(null);
+                transparent = true;
+            } else if (container == null && transparent) {
+                if (bar.getBackground() == null) bar.setBackground(stockBackground);
+                stockBackground = null;
+                transparent = false;
+            }
+            for (int i = 0; i < buttons.length; i++) {
+                int id = bar.getResources().getIdentifier(BUTTON_IDS[i], "id", PACKAGE);
+                View child = container == null ? null : container.findViewById(id);
+                ImageView next = child instanceof ImageView ? (ImageView) child : null;
+                if (buttons[i] != next && buttons[i] != null) buttons[i].setImageAlpha(255);
+                buttons[i] = next;
+                if (next != null) next.setImageAlpha(0);
+            }
+            setBounds(0, 0, bar.getWidth(), bar.getHeight());
+            invalidateSelf();
+        }
+
+        @Override public void draw(Canvas canvas) {
+            MarkStyle current = style;
+            if (current == null || !isCustomMode(bar)) return;
+            float scale = bar.getResources().getDisplayMetrics().density;
+            float middle = bar.getWidth() / 2f;
+            float step = current.step(bar.getWidth(), scale);
+            bar.getLocationOnScreen(origin);
+            for (int index = 0; index < buttons.length; index++) {
+                ImageView button = buttons[index];
+                if (button == null || !button.isShown()) continue;
+                button.getLocationOnScreen(location);
+                int lane = current.backOnLeft() ? 1 - index : index - 1;
+                float y = location[1] - origin[1] + button.getHeight() / 2f;
+                float dark = 0;
+                Drawable icon = button.getDrawable();
+                if (keyDrawable.isInstance(icon)) {
+                    try { dark = (float) intensity.invoke(icon); } catch (ReflectiveOperationException ignored) {}
+                }
+                current.draw(canvas, paint, middle + lane * step, y, scale, dark);
+            }
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(ColorFilter filter) {}
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    private void configureNavigationWindow(ClassLoader loader, Class<?> navigationBar)
+            throws ReflectiveOperationException {
+        Class<?> controller = Class.forName("com.android.systemui.navigationbar.views.NavigationBar", false, loader);
+        Method currentBar = controller.getDeclaredMethod("getView");
+        Method layoutParams = controller.getDeclaredMethod("getBarLayoutParamsForRotation", int.class, WindowMetrics.class);
+        Method slippery = navigationBar.getDeclaredMethod("setSlippery", boolean.class);
+        Class<?> providerType = Class.forName("android.view.InsetsFrameProvider", false, loader);
+        Field providedInsets = WindowManager.LayoutParams.class.getField("providedInsets");
+        Method providerKind = providerType.getMethod("getType");
+        Method setInsetsSize = providerType.getMethod("setInsetsSize", Insets.class);
+        Method setInsetsFlags = providerType.getMethod("setFlags", int.class, int.class);
+        int suppressScrim = Class.forName("android.view.InsetsSource", false, loader)
+                .getField("FLAG_SUPPRESS_SCRIM").getInt(null);
+        currentBar.setAccessible(true);
+        hook(layoutParams).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            WindowManager.LayoutParams result = (WindowManager.LayoutParams) chain.proceed();
+            View bar = (View) currentBar.invoke(chain.getThisObject());
+            int rotation = (int) chain.getArg(0);
+            if (result == null || bar == null || !isCustomMode(bar) || rotation % 2 != 0
+                    || (result.gravity & Gravity.VERTICAL_GRAVITY_MASK) != Gravity.BOTTOM) return result;
+            Object[] providers = (Object[]) providedInsets.get(result);
+            if (providers == null) return result;
+            int height = Math.round(NAVIGATION_HEIGHT_DP * bar.getResources().getDisplayMetrics().density);
+            for (Object provider : providers) {
+                if ((int) providerKind.invoke(provider) == WindowInsets.Type.navigationBars()) {
+                    setInsetsSize.invoke(provider, Insets.of(0, 0, 0, height));
+                    setInsetsFlags.invoke(provider, suppressScrim, suppressScrim);
+                    result.height = height;
+                    result.flags &= ~FLAG_SLIPPERY;
+                    return result;
+                }
+            }
+            return result;
+        });
+        hook(slippery).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            if (isCustomMode((View) chain.getThisObject())) {
+                return chain.proceed(new Object[]{false});
+            }
+            return chain.proceed();
+        });
+    }
+
+    private void keepBackMarkHorizontal(ClassLoader loader, Class<?> navigationBar) throws ReflectiveOperationException {
+        Class<?> keyDrawable = Class.forName(
+                "com.android.systemui.navigationbar.views.buttons.KeyButtonDrawable", false, loader);
+        Method setRotation = keyDrawable.getDeclaredMethod("setRotation", float.class);
+        Method orientBack = navigationBar.getDeclaredMethod("orientBackButton", keyDrawable);
+        hook(setRotation).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            WeakReference<View> reference = backMarks.get(chain.getThisObject());
+            View bar = reference == null ? null : reference.get();
+            if (bar != null && isCustomMode(bar)) {
+                return chain.proceed(new Object[]{0f});
+            }
+            return chain.proceed();
+        });
+        hook(orientBack).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            View bar = (View) chain.getThisObject();
+            Object drawable = chain.getArg(0);
+            if (drawable != null) {
+                if (isCustomMode(bar)) backMarks.put(drawable, new WeakReference<>(bar));
+                else backMarks.remove(drawable);
+            }
+            return chain.proceed();
+        });
+    }
+
+    private boolean supportsSwipe(View frame, MotionEvent event) {
+        if (!event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
+                || frame.getDisplay() == null || frame.getDisplay().getDisplayId() != Display.DEFAULT_DISPLAY
+                || frame.getWidth() < frame.getHeight() * 2) {
+            return false;
+        }
+        AccessibilityManager accessibility = frame.getContext().getSystemService(AccessibilityManager.class);
+        return (accessibility == null || !accessibility.isTouchExplorationEnabled()) && isCustomMode(frame);
+    }
+
+    private View resolveButton(View frame, float x, Method currentView) throws ReflectiveOperationException {
+        var resources = frame.getResources();
+        View bar = frame.findViewById(resources.getIdentifier("navigation_bar_view", "id", PACKAGE));
+        if (bar == null) {
+            return null;
+        }
+        View container = (View) currentView.invoke(bar);
+        if (container == null) {
+            return null;
+        }
+        MarkStyle current = style;
+        float scale = resources.getDisplayMetrics().density;
+        float middle = frame.getWidth() / 2f;
+        float edge = current == null ? frame.getWidth() / 6f : current.step(frame.getWidth(), scale) / 2;
+        int zone = x < middle - edge ? 0 : x > middle + edge ? 2 : 1;
+        if (current != null && current.backOnLeft()) zone = 2 - zone;
+        View button = container.findViewById(resources.getIdentifier(BUTTON_IDS[zone], "id", PACKAGE));
+        return button != null && button.isShown() ? button : null;
+    }
+
+    private boolean isCustomMode(View view) {
+        var resources = view.getResources();
+        int mode = resources.getIdentifier("config_navBarInteractionMode", "integer", "android");
+        return mode != 0 && resources.getInteger(mode) == 0
+                && resources.getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT;
+    }
+
+    private void restore(View frame, Drag drag) {
+        drags.remove(frame);
+        drag.button.setTranslationY(drag.translation);
+        redrawMarks();
+    }
+
+    private void dispatchNativeTap(Invoker<?, Method> original, View button, MotionEvent source)
+            throws ReflectiveOperationException {
+        float x = button.getWidth() / 2f;
+        float y = button.getHeight() / 2f;
+        MotionEvent tap = MotionEvent.obtain(source);
+        boolean originalHaptics = button.isHapticFeedbackEnabled();
+        try {
+            if (style != null) button.setHapticFeedbackEnabled(false);
+            tap.setLocation(x, y);
+            tap.setAction(MotionEvent.ACTION_DOWN);
+            original.invoke(button, tap);
+            tap.setAction(MotionEvent.ACTION_UP);
+            original.invoke(button, tap);
+        } finally {
+            button.setHapticFeedbackEnabled(originalHaptics);
+            tap.recycle();
+        }
+    }
+
+    private static final class Drag {
+        final View button;
+        final float x;
+        final float y;
+        final float translation;
+        float farthest;
+        boolean canceled;
+        boolean crossedThreshold;
+
+        Drag(View button, MotionEvent event) {
+            this.button = button;
+            x = event.getRawX();
+            y = event.getRawY();
+            translation = button.getTranslationY();
+        }
+    }
+}
