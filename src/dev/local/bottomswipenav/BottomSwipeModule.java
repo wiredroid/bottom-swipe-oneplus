@@ -20,6 +20,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.WindowInsets;
 import android.view.WindowMetrics;
@@ -85,6 +86,7 @@ public final class BottomSwipeModule extends XposedModule {
 
                 if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                     if (drag != null) {
+                        finishHomePress(drag, event, MotionEvent.ACTION_CANCEL);
                         restore(frame, drag);
                     }
                     if (!supportsSwipe(frame, event)) {
@@ -94,7 +96,12 @@ public final class BottomSwipeModule extends XposedModule {
                     if (button == null || !keyButton.isInstance(button)) {
                         return chain.proceed();
                     }
-                    drags.put(frame, new Drag(button, event));
+                    drag = new Drag(button, event);
+                    int homeId = frame.getResources().getIdentifier(BUTTON_IDS[1], "id", PACKAGE);
+                    if (button.getId() == homeId) {
+                        drag.homePressed = dispatchHomeTouch(drag, event, MotionEvent.ACTION_DOWN);
+                    }
+                    drags.put(frame, drag);
                     return true;
                 }
 
@@ -102,6 +109,7 @@ public final class BottomSwipeModule extends XposedModule {
                     return chain.proceed();
                 }
                 if (!isCustomMode(frame)) {
+                    finishHomePress(drag, event, MotionEvent.ACTION_CANCEL);
                     restore(frame, drag);
                     return chain.proceed();
                 }
@@ -110,9 +118,18 @@ public final class BottomSwipeModule extends XposedModule {
                 float dx = Math.abs(drag.x - event.getRawX());
                 View button = drag.button;
                 float density = frame.getResources().getDisplayMetrics().density;
+                float travel = Math.max(Math.abs(dy), dx);
+                float tapSlop = 8 * density;
                 boolean up = dy >= 18 * density && dy > dx * 1.25f;
+                if (drag.homePressed && travel >= tapSlop) {
+                    if (event.getEventTime() - event.getDownTime() >= ViewConfiguration.getLongPressTimeout()) {
+                        drag.canceled = true;
+                    }
+                    finishHomePress(drag, event, MotionEvent.ACTION_CANCEL);
+                }
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_MOVE:
+                        if (drag.homePressed) dispatchHomeTouch(drag, event, MotionEvent.ACTION_MOVE);
                         float lift = !drag.canceled && dy > dx ? Math.min(dy * 0.35f, 8 * density) : 0;
                         button.setTranslationY(drag.translation - lift);
                         redrawMarks();
@@ -124,16 +141,20 @@ public final class BottomSwipeModule extends XposedModule {
                         break;
                     case MotionEvent.ACTION_UP:
                         restore(frame, drag);
-                        boolean tap = drag.farthest < 8 * density && Math.abs(dy) < 8 * density && dx < 8 * density
+                        boolean tap = drag.farthest < tapSlop && travel < tapSlop
                                 && event.getEventTime() - event.getDownTime() < 400;
-                        if (!drag.canceled && (up || tap)) {
+                        if (drag.homePressed) {
+                            finishHomePress(drag, event, MotionEvent.ACTION_UP);
+                        } else if (!drag.canceled && (up || tap)) {
                             dispatchNativeTap(original, button, event);
                         }
                         break;
                     case MotionEvent.ACTION_CANCEL:
+                        finishHomePress(drag, event, MotionEvent.ACTION_CANCEL);
                         restore(frame, drag);
                         break;
                     case MotionEvent.ACTION_POINTER_DOWN:
+                        finishHomePress(drag, event, MotionEvent.ACTION_CANCEL);
                         drag.canceled = true;
                         button.setTranslationY(drag.translation);
                         redrawMarks();
@@ -141,7 +162,7 @@ public final class BottomSwipeModule extends XposedModule {
                     default:
                         break;
                 }
-                drag.farthest = Math.max(drag.farthest, Math.max(Math.abs(dy), dx));
+                drag.farthest = Math.max(drag.farthest, travel);
                 return true;
             });
             installAppearance(loader, navigationBar, currentView);
@@ -414,6 +435,29 @@ public final class BottomSwipeModule extends XposedModule {
         redrawMarks();
     }
 
+    private void finishHomePress(Drag drag, MotionEvent event, int action) {
+        if (!drag.homePressed) return;
+        drag.homePressed = false;
+        dispatchHomeTouch(drag, event, action);
+    }
+
+    private boolean dispatchHomeTouch(Drag drag, MotionEvent source, int action) {
+        // Deliver a real press sequence so ColorOS keeps its configured Home hold action.
+        View button = drag.button;
+        MotionEvent touch = MotionEvent.obtain(source);
+        boolean originalHaptics = button.isHapticFeedbackEnabled();
+        try {
+            if (style != null) button.setHapticFeedbackEnabled(false);
+            touch.setLocation(button.getWidth() / 2f + source.getRawX() - drag.x,
+                    button.getHeight() / 2f + source.getRawY() - drag.y);
+            touch.setAction(action);
+            return button.dispatchTouchEvent(touch);
+        } finally {
+            button.setHapticFeedbackEnabled(originalHaptics);
+            touch.recycle();
+        }
+    }
+
     private void dispatchNativeTap(Invoker<?, Method> original, View button, MotionEvent source)
             throws ReflectiveOperationException {
         float x = button.getWidth() / 2f;
@@ -441,6 +485,7 @@ public final class BottomSwipeModule extends XposedModule {
         float farthest;
         boolean canceled;
         boolean crossedThreshold;
+        boolean homePressed;
 
         Drag(View button, MotionEvent event) {
             this.button = button;
