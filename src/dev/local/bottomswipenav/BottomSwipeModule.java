@@ -96,9 +96,9 @@ public final class BottomSwipeModule extends XposedModule {
                     if (button == null || !keyButton.isInstance(button)) {
                         return chain.proceed();
                     }
-                    drag = new Drag(button, event);
                     int homeId = frame.getResources().getIdentifier(BUTTON_IDS[1], "id", PACKAGE);
-                    if (button.getId() == homeId) {
+                    drag = new Drag(button, event, button.getId() == homeId);
+                    if (drag.home) {
                         drag.homePressed = dispatchHomeTouch(drag, event, MotionEvent.ACTION_DOWN);
                     }
                     drags.put(frame, drag);
@@ -121,7 +121,7 @@ public final class BottomSwipeModule extends XposedModule {
                 float travel = Math.max(Math.abs(dy), dx);
                 float tapSlop = 8 * density;
                 boolean up = dy >= 18 * density && dy > dx * 1.25f;
-                if (drag.homePressed && travel >= tapSlop) {
+                if (drag.homePressed && !drag.swipePress && travel >= tapSlop) {
                     if (event.getEventTime() - event.getDownTime() >= ViewConfiguration.getLongPressTimeout()) {
                         drag.canceled = true;
                     }
@@ -129,12 +129,27 @@ public final class BottomSwipeModule extends XposedModule {
                 }
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_MOVE:
-                        if (drag.homePressed) dispatchHomeTouch(drag, event, MotionEvent.ACTION_MOVE);
+                        if (drag.swipePress) {
+                            // Allow small movements while holding, but cancel if the finger leaves the swipe zone.
+                            if (dy < 12 * density || dy <= dx * 1.25f) {
+                                finishHomePress(drag, event, MotionEvent.ACTION_CANCEL);
+                                drag.canceled = true;
+                            }
+                        } else if (drag.homePressed) {
+                            dispatchHomeTouch(drag, event, MotionEvent.ACTION_MOVE);
+                        }
                         float lift = !drag.canceled && dy > dx ? Math.min(dy * 0.35f, 8 * density) : 0;
                         button.setTranslationY(drag.translation - lift);
                         redrawMarks();
                         if (!drag.canceled && up && !drag.crossedThreshold) {
                             drag.crossedThreshold = true;
+                            if (drag.home) {
+                                // Start a new native hold when the swipe reaches the threshold.
+                                // ColorOS handles both a quick release and suppressing Home after a long click.
+                                drag.swipePress = true;
+                                drag.homePressed = dispatchHomeTouch(drag, event, MotionEvent.ACTION_DOWN);
+                                drag.swipePress = drag.homePressed;
+                            }
                             MarkStyle current = style;
                             if (current != null && current.haptics()) pulse(frame, current.intensity());
                         }
@@ -144,7 +159,8 @@ public final class BottomSwipeModule extends XposedModule {
                         boolean tap = drag.farthest < tapSlop && travel < tapSlop
                                 && event.getEventTime() - event.getDownTime() < 400;
                         if (drag.homePressed) {
-                            finishHomePress(drag, event, MotionEvent.ACTION_UP);
+                            finishHomePress(drag, event, !drag.swipePress || up
+                                    ? MotionEvent.ACTION_UP : MotionEvent.ACTION_CANCEL);
                         } else if (!drag.canceled && (up || tap)) {
                             dispatchNativeTap(original, button, event);
                         }
@@ -439,17 +455,18 @@ public final class BottomSwipeModule extends XposedModule {
         if (!drag.homePressed) return;
         drag.homePressed = false;
         dispatchHomeTouch(drag, event, action);
+        drag.swipePress = false;
     }
 
     private boolean dispatchHomeTouch(Drag drag, MotionEvent source, int action) {
         // Deliver a real press sequence so ColorOS keeps its configured Home hold action.
         View button = drag.button;
-        MotionEvent touch = MotionEvent.obtain(source);
+        MotionEvent touch = MotionEvent.obtainNoHistory(source);
         boolean originalHaptics = button.isHapticFeedbackEnabled();
         try {
             if (style != null) button.setHapticFeedbackEnabled(false);
-            touch.setLocation(button.getWidth() / 2f + source.getRawX() - drag.x,
-                    button.getHeight() / 2f + source.getRawY() - drag.y);
+            touch.setLocation(button.getWidth() / 2f + (drag.swipePress ? 0 : source.getRawX() - drag.x),
+                    button.getHeight() / 2f + (drag.swipePress ? 0 : source.getRawY() - drag.y));
             touch.setAction(action);
             return button.dispatchTouchEvent(touch);
         } finally {
@@ -482,13 +499,16 @@ public final class BottomSwipeModule extends XposedModule {
         final float x;
         final float y;
         final float translation;
+        final boolean home;
         float farthest;
         boolean canceled;
         boolean crossedThreshold;
         boolean homePressed;
+        boolean swipePress;
 
-        Drag(View button, MotionEvent event) {
+        Drag(View button, MotionEvent event, boolean home) {
             this.button = button;
+            this.home = home;
             x = event.getRawX();
             y = event.getRawY();
             translation = button.getTranslationY();
