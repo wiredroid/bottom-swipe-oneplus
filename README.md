@@ -52,4 +52,4 @@ The script downloads libxposed 102.0.0 dependencies from Maven Central and write
 
 The project source is available under the [MIT License](LICENSE). The packaged libxposed service and interface are distributed under the [Apache License 2.0](third-party/libxposed-LICENSE.txt).
 
-OnePlus and ColorOS marks identify the device and firmware. Bottom Swipe is an independent project. Brand assets are attributed in [Brand assets](branding/SOURCES.md).
+OnePlus and ColorOS marks identify the device and firmware. Bottom Swipe is an independent project. Brand assets are attributed in [Brand assets](branding/SOURCES.md)..
