@@ -23,7 +23,7 @@ The public release uses the application ID `io.github.wiredroid.bottomswipenav`.
 ## Controls
 
 - **Button order** — place Back on the left or right in portrait, or at the top or bottom in landscape. Home stays in the centre.
-- **Home long press** — touch and hold the centre mark, or swipe toward the middle of the screen and hold your finger in place. Both run the phone's Home hold action, which opens [Circle to Search](https://support.google.com/android/answer/14508957) when enabled. A quick swipe still goes Home.
+- **Home long press** — hold the centre mark, or swipe inward from Home and hold your finger in place. Both invoke the native ColorOS Home hold action while your finger is down. [Circle to Search](https://support.google.com/android/answer/14508957) availability depends on the phone’s firmware and settings. A quick swipe goes Home.
 - **Appearance** — opacity, mark length, line thickness, and equal spacing.
 - **Colour** — presets, automatic system colour, or a custom hex value. Examples are `#ABC`, `#AABBCC`, and `#AABBCC80`. The final two digits of an eight-digit `#` value set opacity.
 - **Swipe feedback** — turn the pulse on or off and adjust its intensity. The pulse fires at the swipe threshold. Navigation completes on release.
