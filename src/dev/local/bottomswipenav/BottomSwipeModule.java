@@ -46,7 +46,7 @@ public final class BottomSwipeModule extends XposedModule {
     private static final String NAVIGATION_BAR_VIEW =
             "com.android.systemui.navigationbar.views.NavigationBarView";
     private static final int FLAG_SLIPPERY = 0x20000000;
-    private static final int NAVIGATION_HEIGHT_DP = 26;
+    private static final int NAVIGATION_THICKNESS_DP = 26;
     private static final String[] BUTTON_IDS = {"recent_apps", "home", "back"};
 
     private final Map<View, Drag> drags = new WeakHashMap<>(3);
@@ -89,15 +89,16 @@ public final class BottomSwipeModule extends XposedModule {
                         finishHomePress(drag, event, MotionEvent.ACTION_CANCEL);
                         restore(frame, drag);
                     }
-                    if (!supportsSwipe(frame, event)) {
+                    Edge edge = Edge.of(frame);
+                    if (edge == null || !supportsSwipe(frame, event)) {
                         return chain.proceed();
                     }
-                    View button = resolveButton(frame, event.getX(), currentView);
+                    View button = resolveButton(frame, event, edge, currentView);
                     if (button == null || !keyButton.isInstance(button)) {
                         return chain.proceed();
                     }
                     int homeId = frame.getResources().getIdentifier(BUTTON_IDS[1], "id", PACKAGE);
-                    drag = new Drag(button, event, button.getId() == homeId);
+                    drag = new Drag(button, event, edge, button.getId() == homeId);
                     if (drag.home) {
                         drag.homePressed = dispatchHomeTouch(drag, event, MotionEvent.ACTION_DOWN);
                     }
@@ -108,19 +109,21 @@ public final class BottomSwipeModule extends XposedModule {
                 if (drag == null) {
                     return chain.proceed();
                 }
-                if (!isCustomMode(frame)) {
+                if (!isCustomMode(frame) || Edge.of(frame) != drag.edge) {
                     finishHomePress(drag, event, MotionEvent.ACTION_CANCEL);
                     restore(frame, drag);
                     return chain.proceed();
                 }
 
-                float dy = drag.y - event.getRawY();
-                float dx = Math.abs(drag.x - event.getRawX());
-                View button = drag.button;
+                float dx = event.getRawX() - drag.x;
+                float dy = event.getRawY() - drag.y;
+                float inward = drag.edge.inward(dx, dy);
+                float along = Math.abs(drag.edge.side ? dy : dx);
                 float density = frame.getResources().getDisplayMetrics().density;
-                float travel = Math.max(Math.abs(dy), dx);
+                float travel = Math.max(Math.abs(inward), along);
                 float tapSlop = 8 * density;
-                boolean up = dy >= 18 * density && dy > dx * 1.25f;
+                boolean swipe = inward >= 18 * density && inward > along * 1.25f;
+                boolean inSwipeHold = inward >= 12 * density && inward > along * 1.25f;
                 if (drag.homePressed && !drag.swipePress && travel >= tapSlop) {
                     if (event.getEventTime() - event.getDownTime() >= ViewConfiguration.getLongPressTimeout()) {
                         drag.canceled = true;
@@ -131,17 +134,17 @@ public final class BottomSwipeModule extends XposedModule {
                     case MotionEvent.ACTION_MOVE:
                         if (drag.swipePress) {
                             // Allow small movements while holding, but cancel if the finger leaves the swipe zone.
-                            if (dy < 12 * density || dy <= dx * 1.25f) {
+                            if (!inSwipeHold) {
                                 finishHomePress(drag, event, MotionEvent.ACTION_CANCEL);
                                 drag.canceled = true;
                             }
                         } else if (drag.homePressed) {
                             dispatchHomeTouch(drag, event, MotionEvent.ACTION_MOVE);
                         }
-                        float lift = !drag.canceled && dy > dx ? Math.min(dy * 0.35f, 8 * density) : 0;
-                        button.setTranslationY(drag.translation - lift);
+                        float lift = !drag.canceled && inward > along ? Math.min(inward * 0.35f, 8 * density) : 0;
+                        drag.moveMark(lift);
                         redrawMarks();
-                        if (!drag.canceled && up && !drag.crossedThreshold) {
+                        if (!drag.canceled && swipe && !drag.crossedThreshold) {
                             drag.crossedThreshold = true;
                             if (drag.home) {
                                 // Start a new native hold when the swipe reaches the threshold.
@@ -159,10 +162,10 @@ public final class BottomSwipeModule extends XposedModule {
                         boolean tap = drag.farthest < tapSlop && travel < tapSlop
                                 && event.getEventTime() - event.getDownTime() < 400;
                         if (drag.homePressed) {
-                            finishHomePress(drag, event, !drag.swipePress || up
+                            finishHomePress(drag, event, !drag.swipePress || swipe
                                     ? MotionEvent.ACTION_UP : MotionEvent.ACTION_CANCEL);
-                        } else if (!drag.canceled && (up || tap)) {
-                            dispatchNativeTap(original, button, event);
+                        } else if (!drag.canceled && (swipe || tap)) {
+                            dispatchNativeTap(original, drag.button, event);
                         }
                         break;
                     case MotionEvent.ACTION_CANCEL:
@@ -172,7 +175,7 @@ public final class BottomSwipeModule extends XposedModule {
                     case MotionEvent.ACTION_POINTER_DOWN:
                         finishHomePress(drag, event, MotionEvent.ACTION_CANCEL);
                         drag.canceled = true;
-                        button.setTranslationY(drag.translation);
+                        drag.moveMark(0);
                         redrawMarks();
                         break;
                     default:
@@ -249,7 +252,7 @@ public final class BottomSwipeModule extends XposedModule {
             var reference = byBar.get(bar);
             MarkLayer layer = reference == null ? null : reference.get();
             View container = (View) currentView.invoke(bar);
-            if (container == null || !isCustomMode(bar) || bar.getWidth() <= bar.getHeight() * 2) {
+            if (container == null || !isCustomMode(bar) || Edge.of(bar) == null) {
                 if (layer != null) layer.update(null);
                 return result;
             }
@@ -315,23 +318,27 @@ public final class BottomSwipeModule extends XposedModule {
 
         @Override public void draw(Canvas canvas) {
             MarkStyle current = style;
-            if (current == null || !isCustomMode(bar)) return;
+            Edge edge = Edge.of(bar);
+            if (current == null || edge == null || !isCustomMode(bar)) return;
             float scale = bar.getResources().getDisplayMetrics().density;
-            float middle = bar.getWidth() / 2f;
-            float step = current.step(bar.getWidth(), scale);
+            float length = edge.side ? bar.getHeight() : bar.getWidth();
+            float middle = length / 2f;
+            float step = current.step(length, scale);
             bar.getLocationOnScreen(origin);
             for (int index = 0; index < buttons.length; index++) {
                 ImageView button = buttons[index];
                 if (button == null || !button.isShown()) continue;
                 button.getLocationOnScreen(location);
                 int lane = current.backOnLeft() ? 1 - index : index - 1;
-                float y = location[1] - origin[1] + button.getHeight() / 2f;
+                float laneCenter = middle + lane * step;
+                float x = edge.side ? bar.getWidth() / 2f + button.getTranslationX() : laneCenter;
+                float y = edge.side ? laneCenter : location[1] - origin[1] + button.getHeight() / 2f;
                 float dark = 0;
                 Drawable icon = button.getDrawable();
                 if (keyDrawable.isInstance(icon)) {
                     try { dark = (float) intensity.invoke(icon); } catch (ReflectiveOperationException ignored) {}
                 }
-                current.draw(canvas, paint, middle + lane * step, y, scale, dark);
+                current.draw(canvas, paint, x, y, scale, dark, edge.side);
             }
         }
 
@@ -360,15 +367,21 @@ public final class BottomSwipeModule extends XposedModule {
             if (result == null || bar == null || !isCustomMode(bar)) return result;
             Object[] providers = (Object[]) providedInsets.get(result);
             if (providers == null) return result;
-            int height = Math.round(NAVIGATION_HEIGHT_DP * bar.getResources().getDisplayMetrics().density);
+            int thickness = Math.round(NAVIGATION_THICKNESS_DP * bar.getResources().getDisplayMetrics().density);
             for (Object provider : providers) {
                 if ((int) providerKind.invoke(provider) == WindowInsets.Type.navigationBars()) {
-                    setInsetsSize.invoke(provider, Insets.of(0, 0, 0, height));
+                    Edge edge = Edge.stockSide(result.gravity, bar.getLayoutDirection());
+                    Insets inset = switch (edge) {
+                        case LEFT -> Insets.of(thickness, 0, 0, 0);
+                        case RIGHT -> Insets.of(0, 0, thickness, 0);
+                        case BOTTOM -> Insets.of(0, 0, 0, thickness);
+                    };
+                    setInsetsSize.invoke(provider, inset);
                     setInsetsFlags.invoke(provider, suppressScrim, suppressScrim);
-                    // ColorOS places standard buttons along the left or right edge in landscape.
-                    result.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-                    result.width = WindowManager.LayoutParams.MATCH_PARENT;
-                    result.height = height;
+                    // Preserve ColorOS's left or right gravity when it chooses a side rail.
+                    if (!edge.side) result.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                    result.width = edge.side ? thickness : WindowManager.LayoutParams.MATCH_PARENT;
+                    result.height = edge.side ? WindowManager.LayoutParams.MATCH_PARENT : thickness;
                     result.flags &= ~FLAG_SLIPPERY;
                     return result;
                 }
@@ -409,15 +422,15 @@ public final class BottomSwipeModule extends XposedModule {
 
     private boolean supportsSwipe(View frame, MotionEvent event) {
         if (!event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
-                || frame.getDisplay() == null || frame.getDisplay().getDisplayId() != Display.DEFAULT_DISPLAY
-                || frame.getWidth() < frame.getHeight() * 2) {
+                || frame.getDisplay() == null || frame.getDisplay().getDisplayId() != Display.DEFAULT_DISPLAY) {
             return false;
         }
         AccessibilityManager accessibility = frame.getContext().getSystemService(AccessibilityManager.class);
         return (accessibility == null || !accessibility.isTouchExplorationEnabled()) && isCustomMode(frame);
     }
 
-    private View resolveButton(View frame, float x, Method currentView) throws ReflectiveOperationException {
+    private View resolveButton(View frame, MotionEvent event, Edge edge, Method currentView)
+            throws ReflectiveOperationException {
         var resources = frame.getResources();
         View bar = frame.findViewById(resources.getIdentifier("navigation_bar_view", "id", PACKAGE));
         if (bar == null) {
@@ -429,9 +442,13 @@ public final class BottomSwipeModule extends XposedModule {
         }
         MarkStyle current = style;
         float scale = resources.getDisplayMetrics().density;
-        float middle = frame.getWidth() / 2f;
-        float edge = current == null ? frame.getWidth() / 6f : current.step(frame.getWidth(), scale) / 2;
-        int zone = x < middle - edge ? 0 : x > middle + edge ? 2 : 1;
+        float length = edge.side ? bar.getHeight() : bar.getWidth();
+        int[] position = new int[2];
+        bar.getLocationOnScreen(position);
+        float axis = edge.side ? event.getRawY() - position[1] : event.getRawX() - position[0];
+        float middle = length / 2f;
+        float halfZone = current == null ? length / 6f : current.step(length, scale) / 2;
+        int zone = axis < middle - halfZone ? 0 : axis > middle + halfZone ? 2 : 1;
         if (current != null && current.backOnLeft()) zone = 2 - zone;
         View button = container.findViewById(resources.getIdentifier(BUTTON_IDS[zone], "id", PACKAGE));
         return button != null && button.isShown() ? button : null;
@@ -447,7 +464,7 @@ public final class BottomSwipeModule extends XposedModule {
 
     private void restore(View frame, Drag drag) {
         drags.remove(frame);
-        drag.button.setTranslationY(drag.translation);
+        drag.moveMark(0);
         redrawMarks();
     }
 
@@ -494,8 +511,44 @@ public final class BottomSwipeModule extends XposedModule {
         }
     }
 
+    private enum Edge {
+        LEFT(true, 1), RIGHT(true, -1), BOTTOM(false, -1);
+
+        final boolean side;
+        final int sign;
+
+        Edge(boolean side, int sign) {
+            this.side = side;
+            this.sign = sign;
+        }
+
+        float inward(float dx, float dy) {
+            return sign * (side ? dx : dy);
+        }
+
+        static Edge stockSide(int gravity, int layoutDirection) {
+            return switch (Gravity.getAbsoluteGravity(gravity, layoutDirection) & Gravity.HORIZONTAL_GRAVITY_MASK) {
+                case Gravity.LEFT -> LEFT;
+                case Gravity.RIGHT -> RIGHT;
+                default -> BOTTOM;
+            };
+        }
+
+        static Edge of(View view) {
+            int width = view.getWidth();
+            int height = view.getHeight();
+            if (width == 0 || height == 0) return null;
+            if (width >= height * 2) return BOTTOM;
+            if (height < width * 2
+                    || !(view.getRootView().getLayoutParams() instanceof WindowManager.LayoutParams window)) return null;
+            Edge edge = stockSide(window.gravity, view.getLayoutDirection());
+            return edge.side ? edge : null;
+        }
+    }
+
     private static final class Drag {
         final View button;
+        final Edge edge;
         final float x;
         final float y;
         final float translation;
@@ -506,12 +559,19 @@ public final class BottomSwipeModule extends XposedModule {
         boolean homePressed;
         boolean swipePress;
 
-        Drag(View button, MotionEvent event, boolean home) {
+        Drag(View button, MotionEvent event, Edge edge, boolean home) {
             this.button = button;
+            this.edge = edge;
             this.home = home;
             x = event.getRawX();
             y = event.getRawY();
-            translation = button.getTranslationY();
+            translation = edge.side ? button.getTranslationX() : button.getTranslationY();
+        }
+
+        void moveMark(float lift) {
+            float offset = translation + edge.sign * lift;
+            if (edge.side) button.setTranslationX(offset);
+            else button.setTranslationY(offset);
         }
     }
 }

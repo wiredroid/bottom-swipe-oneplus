@@ -54,7 +54,7 @@ public final class MarksActivity extends Activity {
             String hint = !app.isConnected() ? "Settings save here. Enable Bottom Swipe in LSPosed to apply them."
                     : mode != 0 && getResources().getInteger(mode) != 0
                       ? "ColorOS Gestures is active. Select Buttons to use these marks."
-                      : "Swipe up on a mark to navigate.";
+                      : "Swipe from a mark toward the middle of the screen to navigate.";
             if (!hint.contentEquals(status.getText())) status.setText(hint);
             handler.postDelayed(this, 400);
         }

@@ -1,12 +1,10 @@
 # ColorOS 3 Button Bottom Swipe Navigation
 
-Three horizontal navigation marks for the OnePlus 16. In the default order, swipe up from the left mark for **Recents**, from the centre for **Home**, and from the right for **Back**. A short tap also works. The active mark lifts while you drag, and an optional pulse plays as your finger crosses the swipe threshold.
+Three navigation marks for the OnePlus 16. In portrait, swipe up from the left mark for **Recents**, from the centre for **Home**, and from the right for **Back**. In landscape, swipe inward from the side. A short tap also works. The active mark follows your swipe, and an optional pulse plays as your finger crosses the swipe threshold.
 
 | Navigation preview and appearance | Colour and vibration controls |
 | --- | --- |
 | ![Bottom Swipe settings with three navigation marks and appearance sliders](docs/screenshots/appearance.png) | ![Colour controls, haptic feedback switch, and vibration intensity slider](docs/screenshots/feedback.png) |
-
-![Three horizontal navigation marks at the bottom of the OnePlus 16 in landscape](docs/screenshots/landscape.png)
 
 ## Compatibility
 
@@ -24,8 +22,8 @@ The public release uses the application ID `io.github.wiredroid.bottomswipenav`.
 
 ## Controls
 
-- **Button order** — place Back on the left or right. Home stays in the centre.
-- **Home long press** — touch and hold the centre mark, or swipe it up and hold your finger in place. Both run the phone's Home hold action, which opens [Circle to Search](https://support.google.com/android/answer/14508957) when enabled. A quick upward swipe still goes Home.
+- **Button order** — place Back on the left or right in portrait, or at the top or bottom in landscape. Home stays in the centre.
+- **Home long press** — touch and hold the centre mark, or swipe toward the middle of the screen and hold your finger in place. Both run the phone's Home hold action, which opens [Circle to Search](https://support.google.com/android/answer/14508957) when enabled. A quick swipe still goes Home.
 - **Appearance** — opacity, mark length, line thickness, and equal spacing.
 - **Colour** — presets, automatic system colour, or a custom hex value. Examples are `#ABC`, `#AABBCC`, and `#AABBCC80`. The final two digits of an eight-digit `#` value set opacity.
 - **Swipe feedback** — turn the pulse on or off and adjust its intensity. The pulse fires at the swipe threshold. Navigation completes on release.
@@ -34,7 +32,7 @@ The app saves your choices on the device and applies them to System UI when LSPo
 
 ## System navigation and recovery
 
-**Buttons** activates the three marks along the bottom of the main display in portrait and both landscape orientations. **Gestures** hands navigation back to ColorOS immediately. If the stock ColorOS handle is hidden, check the ColorOS gesture guide setting and any separate System UI module that customises its opacity or visibility.
+**Buttons** places the marks along the bottom in portrait. In landscape they stack vertically on the same side as the stock ColorOS buttons and move to the opposite side when you flip the phone. **Gestures** hands navigation back to ColorOS immediately. If the stock ColorOS handle is hidden, check the ColorOS gesture guide setting and any separate System UI module that customises its opacity or visibility.
 
 Buttons mode reports the full 26 dp navigation inset to apps. Apps that draw edge-to-edge without respecting Android’s navigation insets can still place their content behind system controls.
 

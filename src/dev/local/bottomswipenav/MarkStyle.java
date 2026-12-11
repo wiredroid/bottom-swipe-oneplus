@@ -31,6 +31,10 @@ record MarkStyle(int opacity, int length, int thickness, int gap, String color, 
     }
 
     void draw(Canvas canvas, Paint paint, float x, float y, float scale, float darkIntensity) {
+        draw(canvas, paint, x, y, scale, darkIntensity, false);
+    }
+
+    void draw(Canvas canvas, Paint paint, float x, float y, float scale, float darkIntensity, boolean vertical) {
         int shade = Math.round(255 * (1 - Math.max(0, Math.min(darkIntensity, 1))));
         int chosen = Color.rgb(shade, shade, shade);
         if (color != null && color.matches("#[0-9a-fA-F]{6}")) {
@@ -41,6 +45,7 @@ record MarkStyle(int opacity, int length, int thickness, int gap, String color, 
         paint.setStrokeWidth(thickness * scale / 10);
         paint.setStrokeCap(Paint.Cap.ROUND);
         float half = (length - thickness / 10f) * scale / 2;
-        canvas.drawLine(x - half, y, x + half, y, paint);
+        if (vertical) canvas.drawLine(x, y - half, x, y + half, paint);
+        else canvas.drawLine(x - half, y, x + half, y, paint);
     }
 }
