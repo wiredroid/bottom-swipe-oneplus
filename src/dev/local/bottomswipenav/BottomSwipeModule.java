@@ -161,8 +161,7 @@ public final class BottomSwipeModule extends XposedModule {
                                 drag.homePressed = dispatchHomeTouch(drag, event, MotionEvent.ACTION_DOWN);
                                 drag.swipePress = drag.homePressed;
                             }
-                            MarkStyle current = style;
-                            if (current != null && current.haptics()) pulse(frame, current.intensity());
+                            pulseIfEnabled(frame);
                         }
                         break;
                     case MotionEvent.ACTION_UP:
@@ -199,7 +198,10 @@ public final class BottomSwipeModule extends XposedModule {
         }
     }
 
-    private void pulse(View frame, int percent) {
+    private void pulseIfEnabled(View frame) {
+        MarkStyle current = style;
+        if (current == null || !current.haptics()) return;
+        int percent = current.intensity();
         var manager = frame.getContext().getSystemService(VibratorManager.class);
         if (manager == null) return;
         var vibrator = manager.getDefaultVibrator();
@@ -375,6 +377,7 @@ public final class BottomSwipeModule extends XposedModule {
     private void configureNavigationWindow(ClassLoader loader, Class<?> navigationBar)
             throws ReflectiveOperationException {
         Class<?> controller = Class.forName("com.android.systemui.navigationbar.views.NavigationBar", false, loader);
+        installNativeHomeHoldHaptics(controller);
         Method currentBar = controller.getDeclaredMethod("getView");
         Method layoutParams = controller.getDeclaredMethod("getBarLayoutParamsForRotation", int.class, WindowMetrics.class);
         Method slippery = navigationBar.getDeclaredMethod("setSlippery", boolean.class);
@@ -419,6 +422,27 @@ public final class BottomSwipeModule extends XposedModule {
             }
             return chain.proceed();
         });
+    }
+
+    private void installNativeHomeHoldHaptics(Class<?> navigationBar) {
+        try {
+            Method homeLongClick = navigationBar.getDeclaredMethod("onHomeLongClick", View.class);
+            hook(homeLongClick).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object result = chain.proceed();
+                View button = (View) chain.getArg(0);
+                if (!Boolean.TRUE.equals(result)) {
+                    for (Drag drag : drags.values()) {
+                        if (drag.button == button && drag.homePressed && !drag.swipePress && !drag.canceled) {
+                            pulseIfEnabled(button);
+                            break;
+                        }
+                    }
+                }
+                return result;
+            });
+        } catch (NoSuchMethodException unavailable) {
+            log(Log.WARN, TAG, "Native Home hold feedback unavailable", unavailable);
+        }
     }
 
     private void keepBackMarkHorizontal(ClassLoader loader, Class<?> navigationBar) throws ReflectiveOperationException {
