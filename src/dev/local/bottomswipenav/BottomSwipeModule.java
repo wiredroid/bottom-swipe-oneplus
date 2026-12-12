@@ -72,6 +72,7 @@ public final class BottomSwipeModule extends XposedModule {
             Class.forName("com.oplusos.systemui.navigationbar.OplusNavigationBarView", false, loader);
             Class<?> keyButton = Class.forName(BUTTON_CLASS, false, loader);
             Method touch = keyButton.getDeclaredMethod("onTouchEvent", MotionEvent.class);
+            Field nativeLongClick = findNativeLongClickState(keyButton);
             var original = getInvoker(touch).setType(Invoker.Type.ORIGIN);
             Class<?> navigationBar = Class.forName(NAVIGATION_BAR_VIEW, false, loader);
             Class<?> navigationFrame = Class.forName(
@@ -114,6 +115,12 @@ public final class BottomSwipeModule extends XposedModule {
                     finishHomePress(drag, event, MotionEvent.ACTION_CANCEL);
                     restore(frame, drag);
                     return chain.proceed();
+                }
+
+                // Keep the mark lifted while the hold action opens.
+                if (event.getActionMasked() == MotionEvent.ACTION_MOVE
+                        && drag.homePressed && nativeLongClick != null && nativeLongClick.getBoolean(drag.button)) {
+                    return true;
                 }
 
                 float dx = event.getRawX() - drag.x;
@@ -491,6 +498,16 @@ public final class BottomSwipeModule extends XposedModule {
         drag.homePressed = false;
         dispatchHomeTouch(drag, event, action);
         drag.swipePress = false;
+    }
+
+    private static Field findNativeLongClickState(Class<?> keyButton) {
+        try {
+            Field state = keyButton.getDeclaredField("mLongClicked");
+            state.setAccessible(true);
+            return state;
+        } catch (NoSuchFieldException unavailable) {
+            return null;
+        }
     }
 
     private boolean dispatchHomeTouch(Drag drag, MotionEvent source, int action) {

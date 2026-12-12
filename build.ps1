@@ -80,7 +80,7 @@ $null = New-Item -Path $classes,$payload -ItemType Directory -Force
 $androidManifest = Join-Path $app 'AndroidManifest.xml'
 $manifestTemplate = @'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="APPLICATION_ID" android:versionCode="23" android:versionName="2.1.9">
+    package="APPLICATION_ID" android:versionCode="24" android:versionName="2.1.10">
     <application android:label="Bottom Swipe for OnePlus" android:description="@string/module_description"
         android:name="dev.local.bottomswipenav.NavigationApp" android:theme="@android:style/Theme.Material.NoActionBar"
         android:icon="@drawable/app_icon"
