@@ -52,6 +52,7 @@ public final class BottomSwipeModule extends XposedModule {
     private final Map<View, Drag> drags = new WeakHashMap<>(3);
     private final Map<Object, WeakReference<View>> backMarks = new WeakHashMap<>();
     private final Set<MarkLayer> layers = Collections.newSetFromMap(new WeakHashMap<>());
+    private final Set<ImageView> replacedButtons = Collections.newSetFromMap(new WeakHashMap<>());
     private volatile MarkStyle style;
     private SharedPreferences.OnSharedPreferenceChangeListener styleListener;
 
@@ -235,6 +236,7 @@ public final class BottomSwipeModule extends XposedModule {
         currentView.setAccessible(true);
         Method layout = navigationBar.getDeclaredMethod("onLayout", boolean.class, int.class, int.class, int.class, int.class);
         Method setIntensity = keyDrawable.getDeclaredMethod("setDarkIntensity", float.class);
+        Method drawStockIcon = keyDrawable.getDeclaredMethod("draw", Canvas.class);
 
         SharedPreferences prefs = getRemotePreferences(MarkStyle.GROUP);
         Handler main = new Handler(Looper.getMainLooper());
@@ -244,6 +246,14 @@ public final class BottomSwipeModule extends XposedModule {
         });
         prefs.registerOnSharedPreferenceChangeListener(styleListener);
         style = MarkStyle.read(prefs);
+
+        hook(drawStockIcon).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            Drawable icon = (Drawable) chain.getThisObject();
+            // ColorOS can replace or retint the icon between layouts. Suppress the draw itself.
+            if (icon.getCallback() instanceof ImageView button && replacedButtons.contains(button)
+                    && button.getDrawable() == icon && isCustomMode(button)) return null;
+            return chain.proceed();
+        });
 
         var byBar = new WeakHashMap<View, WeakReference<MarkLayer>>();
         hook(layout).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
@@ -308,9 +318,17 @@ public final class BottomSwipeModule extends XposedModule {
                 int id = bar.getResources().getIdentifier(BUTTON_IDS[i], "id", PACKAGE);
                 View child = container == null ? null : container.findViewById(id);
                 ImageView next = child instanceof ImageView ? (ImageView) child : null;
-                if (buttons[i] != next && buttons[i] != null) buttons[i].setImageAlpha(255);
+                ImageView old = buttons[i];
+                if (old == next) continue;
+                if (old != null) {
+                    replacedButtons.remove(old);
+                    old.invalidate();
+                }
                 buttons[i] = next;
-                if (next != null) next.setImageAlpha(0);
+                if (next != null) {
+                    replacedButtons.add(next);
+                    next.invalidate();
+                }
             }
             setBounds(0, 0, bar.getWidth(), bar.getHeight());
             invalidateSelf();
